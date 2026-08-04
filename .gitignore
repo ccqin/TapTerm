@@ -1,0 +1,21 @@
+# 构建输出
+[Bb]in/
+[Oo]bj/
+[Pp]ublish/
+
+# Visual Studio
+.vs/
+*.user
+*.suo
+*.userprefs
+project.lock.json
+project.fragment.lock.json
+
+# Rider / VSCode
+.idea/
+.vscode/
+
+# OS
+Thumbs.db
+desktop.ini
+.DS_Store
