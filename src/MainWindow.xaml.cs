@@ -5,26 +5,37 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Interop;
+using System.Windows.Media;
 using System.Windows.Threading;
 using EasyWindowsTerminalControl;
 
 namespace TapTerm;
 
 /// <summary>
-/// 工作区驱动：顶部菜单栏（工作区 / 类别 / 工具）+ 快捷键行（Pin）+ 嵌入终端 + 底部状态栏。
-/// 切换/新建/编辑工作区 → 换 profile + 文件夹（+ autoResume 用 CLI 的 resume 参数）重启终端。
+/// 多标签：每个标签 = 一个工作区 + 自己的 EasyTerminalControl（切换时保持存活）。
+/// 菜单 / 快捷键 / 复制粘贴 / 技能，都跟「当前活跃标签」的 CLI 走。
 /// </summary>
 public partial class MainWindow : Window
 {
     private const int WM_KEYDOWN = 0x0100;
 
-    private readonly DispatcherTimer _readyTimer;
-
-    private CliProfile _profile = new();
-    private ActionExecutor? _executor;
     private List<Workspace> _workspaces = new();
-    private int _currentWs = 0;
     private bool _isLoaded = false;
+
+    /// <summary>一个标签的状态：工作区 + profile + 执行器 + 它自己的终端。</summary>
+    private sealed class TabState
+    {
+        public Workspace Ws { get; set; } = new();
+        public CliProfile Profile { get; set; } = new();
+        public ActionExecutor? Exec { get; set; }
+        public EasyTerminalControl Term { get; set; } = null!;
+        public DispatcherTimer ReadyTimer { get; } = new() { Interval = TimeSpan.FromMilliseconds(150) };
+        public Button TabButton { get; set; } = null!;
+    }
+
+    private readonly List<TabState> _tabs = new();
+    private int _active = -1;
+    private TabState? Active => (_active >= 0 && _active < _tabs.Count) ? _tabs[_active] : null;
 
     public MainWindow()
     {
@@ -42,99 +53,188 @@ public partial class MainWindow : Window
             });
             WorkspaceService.Save(_workspaces);
         }
-        _currentWs = 0;
-        ApplyWorkspace(_workspaces[0], loadProfile: true, relaunch: false);
 
-        _readyTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(150) };
-        _readyTimer.Tick += (_, _) =>
+        Loaded += (_, _) =>
         {
-            if (IsTermReady()) { _readyTimer.Stop(); Status("就绪"); }
+            _isLoaded = true;
+            OpenWorkspaceInNewTab(_workspaces[0]); // 启动开第一个工作区为一个标签
         };
-        Loaded += (_, _) => { _isLoaded = true; _readyTimer.Start(); };
-
         ComponentDispatcher.ThreadFilterMessage += OnThreadFilterMessage;
     }
 
-    private bool IsTermReady() =>
-        basicTerm.ConPTYTerm != null && basicTerm.ConPTYTerm.TermProcIsStarted;
-
-    // ===== 应用工作区：换 profile + 文件夹 +（可选）重启终端 =====
-    private void ApplyWorkspace(Workspace ws, bool loadProfile, bool relaunch)
+    // ===== 启动命令：智能 cmd /c 包装（profile 写 pi … 即可）=====
+    private static string BuildLaunchCommand(CliProfile profile, bool autoResume)
     {
-        if (loadProfile)
-            _profile = ProfileService.Load(ws.ProfileId)
-                       ?? new CliProfile { Id = ws.ProfileId, Invoke = "cmd.exe" };
-        _executor = new ActionExecutor(basicTerm, _profile);
+        var invoke = string.IsNullOrEmpty(profile.Invoke) ? "cmd.exe" : profile.Invoke.Trim();
+        // 已是 cmd 开头就不重复包；否则包一层 cmd /c（解决 .cmd/.bat 的 PATHEXT 问题）
+        if (!invoke.StartsWith("cmd ", StringComparison.OrdinalIgnoreCase)
+            && !invoke.StartsWith("cmd.exe", StringComparison.OrdinalIgnoreCase))
+        {
+            invoke = "cmd /c " + invoke;
+        }
+        if (autoResume && !string.IsNullOrEmpty(profile.ResumeArg))
+            invoke += " " + profile.ResumeArg;
+        return invoke;
+    }
 
-        basicTerm.WorkingDirectory = ws.Folder;
-        basicTerm.StartupCommandLine = BuildLaunchCommand(_profile, ws.AutoResume);
-        if (relaunch) basicTerm.RestartTerm();
+    private static bool IsTermReady(EasyTerminalControl t) =>
+        t.ConPTYTerm != null && t.ConPTYTerm.TermProcIsStarted;
+
+    // ===== 标签：新建 / 切换 / 关闭 =====
+    private void OpenWorkspaceInNewTab(Workspace ws)
+    {
+        var profile = ProfileService.Load(ws.ProfileId)
+                      ?? new CliProfile { Id = ws.ProfileId, Invoke = "cmd.exe" };
+
+        var term = new EasyTerminalControl
+        {
+            WorkingDirectory = ws.Folder,
+            StartupCommandLine = BuildLaunchCommand(profile, ws.AutoResume),
+            LogConPTYOutput = true,
+            Win32InputMode = true,
+            // InputCapture 默认即 TabKey|DirectionKeys（EWTC DP 注册的默认值），不必显式设
+            FontFamilyWhenSettingTheme = new FontFamily("Cascadia Code"),
+            Visibility = Visibility.Hidden, // 非活跃时隐藏（保活）
+        };
+        TerminalHost.Children.Add(term);
+
+        var tab = new TabState
+        {
+            Ws = ws,
+            Profile = profile,
+            Term = term,
+            Exec = new ActionExecutor(term, profile),
+        };
+        tab.ReadyTimer.Tick += (_, _) =>
+        {
+            if (IsTermReady(term) && _tabs.IndexOf(tab) == _active)
+            {
+                tab.ReadyTimer.Stop();
+                Status("就绪");
+            }
+        };
+        tab.TabButton = MakeTabButton(tab);
+
+        _tabs.Add(tab);
+        TabStrip.Children.Add(tab.TabButton);
+        SwitchToTab(_tabs.Count - 1);
+    }
+
+    private Button MakeTabButton(TabState tab)
+    {
+        var btn = new Button
+        {
+            Content = tab.Ws.Name,
+            Margin = new Thickness(0, 0, 4, 0),
+            Padding = new Thickness(10, 2, 10, 2),
+            Tag = tab,
+        };
+        btn.Click += (_, _) => SwitchToTab(_tabs.IndexOf(tab));
+        return btn;
+    }
+
+    private void SwitchToTab(int index)
+    {
+        if (index < 0 || index >= _tabs.Count) return;
+        foreach (var t in _tabs)
+        {
+            t.ReadyTimer.Stop();
+            t.Term.Visibility = Visibility.Hidden;       // 隐藏但保活
+            t.TabButton.Background = new SolidColorBrush(Color.FromRgb(0x3e, 0x3e, 0x42));
+        }
+        _active = index;
+        var a = _tabs[index];
+        a.Term.Visibility = Visibility.Visible;
+        a.TabButton.Background = new SolidColorBrush(Color.FromRgb(0x0e, 0x63, 0x9c));
+        a.ReadyTimer.Start();
 
         BuildMenu();
         BuildToolBar();
-        var dispName = string.IsNullOrEmpty(_profile.DisplayName) ? _profile.Id : _profile.DisplayName;
-        profileName.Text = ws.Name + "  ·  " + dispName + "  ·  " + ws.Folder;
+
+        var disp = string.IsNullOrEmpty(a.Profile.DisplayName) ? a.Profile.Id : a.Profile.DisplayName;
+        profileName.Text = $"{a.Ws.Name}  ·  {disp}  ·  {a.Ws.Folder}";
+        Status(IsTermReady(a.Term) ? "就绪" : "终端启动中…");
+
+        a.Term.Focus();
+        Keyboard.Focus(a.Term);
     }
 
-    private static string BuildLaunchCommand(CliProfile profile, bool autoResume)
+    private void CloseTab(TabState tab)
     {
-        var cmd = profile.Invoke ?? "cmd.exe";
-        if (autoResume && !string.IsNullOrEmpty(profile.ResumeArg))
-            cmd += " " + profile.ResumeArg;
-        return cmd;
+        int idx = _tabs.IndexOf(tab);
+        if (idx < 0) return;
+        tab.ReadyTimer.Stop();
+        try { tab.Term.ConPTYTerm?.StopExternalTermOnly(); } catch { }
+        TerminalHost.Children.Remove(tab.Term);
+        TabStrip.Children.Remove(tab.TabButton);
+        _tabs.RemoveAt(idx);
+
+        if (_tabs.Count == 0)
+        {
+            _active = -1;
+            BuildMenu(); BuildToolBar();
+            profileName.Text = "";
+            Status("无标签 — 点 ＋ 新标签");
+            return;
+        }
+        SwitchToTab(Math.Min(idx, _tabs.Count - 1));
     }
 
     // ===== 菜单栏 =====
     private void BuildMenu()
     {
         MainMenu.Items.Clear();
+        var a = Active;
 
-        // 工作区菜单
+        // 工作区
         var wsMenu = new MenuItem { Header = "工作区" };
-        var miNew = new MenuItem { Header = "新建工作区…" };
-        miNew.Click += NewWorkspace_Click;
+        var miNew = new MenuItem { Header = "新建工作区…（新标签）" };
+        miNew.Click += NewTab_Click;
         wsMenu.Items.Add(miNew);
-        var miEdit = new MenuItem { Header = "编辑当前工作区…" };
-        miEdit.Click += EditWorkspace_Click;
-        wsMenu.Items.Add(miEdit);
-        wsMenu.Items.Add(new Separator());
+        var miOpen = new MenuItem { Header = "在新标签打开 ▾" };
         foreach (var ws in _workspaces)
         {
-            var mi = new MenuItem
-            {
-                Header = ws.Name + (ws == _workspaces[_currentWs] ? "  ✓" : ""),
-                Tag = ws,
-            };
-            mi.Click += SwitchWorkspace_Click;
-            wsMenu.Items.Add(mi);
+            var mi = new MenuItem { Header = ws.Name, Tag = ws };
+            mi.Click += OpenExisting_Click;
+            miOpen.Items.Add(mi);
         }
+        wsMenu.Items.Add(miOpen);
+        var miEdit = new MenuItem { Header = "编辑当前标签的工作区…" };
+        miEdit.Click += EditCurrent_Click;
+        wsMenu.Items.Add(miEdit);
+        var miClose = new MenuItem { Header = "关闭当前标签" };
+        miClose.Click += (_, _) => { if (Active is { } t) CloseTab(t); };
+        wsMenu.Items.Add(miClose);
         MainMenu.Items.Add(wsMenu);
 
-        // 技能菜单（目录随当前工作区的 CLI 变）
+        // 技能（目录随当前标签 CLI 变）
         var skillsMenu = new MenuItem { Header = "技能" };
         var miMgmt = new MenuItem { Header = "管理技能…（查看/搜索/添加/删除）" };
         miMgmt.Click += (_, _) =>
         {
-            var wsFolder = _workspaces.Count > 0 ? _workspaces[_currentWs].Folder : "";
-            new SkillsWindow(_profile.SkillDirs ?? new(), wsFolder) { Owner = this }.Show();
+            if (a == null) return;
+            new SkillsWindow(a.Profile.SkillDirs ?? new(), a.Ws.Folder) { Owner = this }.Show();
         };
         skillsMenu.Items.Add(miMgmt);
         MainMenu.Items.Add(skillsMenu);
 
-        // 类别菜单（来自 profile）
-        foreach (var g in _profile.Actions.GroupBy(a => a.Category ?? "动作"))
+        // 类别（来自当前 profile）
+        if (a != null)
         {
-            var cat = new MenuItem { Header = g.Key };
-            foreach (var action in g)
+            foreach (var g in a.Profile.Actions.GroupBy(x => x.Category ?? "动作"))
             {
-                var mi = new MenuItem { Header = action.Label, Tag = action };
-                mi.Click += OnActionClick;
-                cat.Items.Add(mi);
+                var cat = new MenuItem { Header = g.Key };
+                foreach (var action in g)
+                {
+                    var mi = new MenuItem { Header = action.Label, Tag = action };
+                    mi.Click += OnActionClick;
+                    cat.Items.Add(mi);
+                }
+                MainMenu.Items.Add(cat);
             }
-            MainMenu.Items.Add(cat);
         }
 
-        // 工具菜单（终端级）
+        // 工具
         var tools = new MenuItem { Header = "工具" };
         AddTool(tools, "复制选中 (鼠标拖选)", CopySelection_Click);
         AddTool(tools, "复制全部终端文本", CopyTerm_Click);
@@ -149,11 +249,13 @@ public partial class MainWindow : Window
         parent.Items.Add(mi);
     }
 
-    // ===== 快捷键行：Pin=true 的动作 =====
+    // ===== 快捷键行：当前 profile 的 Pin 动作 =====
     private void BuildToolBar()
     {
         ToolBar.Children.Clear();
-        foreach (var action in _profile.Actions.Where(a => a.Pin))
+        var a = Active;
+        if (a == null) return;
+        foreach (var action in a.Profile.Actions.Where(x => x.Pin))
         {
             var btn = new Button
             {
@@ -167,52 +269,52 @@ public partial class MainWindow : Window
         }
     }
 
-    // ===== 工作区：新建 / 编辑 / 切换 =====
-    private void NewWorkspace_Click(object sender, RoutedEventArgs e)
+    // ===== 工作区操作 =====
+    private void NewTab_Click(object sender, RoutedEventArgs e)
     {
         var dlg = new WorkspaceDialog(ProfileService.ListAll()) { Owner = this };
         if (dlg.ShowDialog() == true && dlg.Result != null)
         {
             _workspaces.Add(dlg.Result);
             WorkspaceService.Save(_workspaces);
-            _currentWs = _workspaces.Count - 1;
-            ApplyWorkspace(dlg.Result, loadProfile: true, relaunch: _isLoaded);
-            Status("已新建工作区：" + dlg.Result.Name);
+            OpenWorkspaceInNewTab(dlg.Result);
+            Status("已新建标签：" + dlg.Result.Name);
         }
     }
 
-    private void EditWorkspace_Click(object sender, RoutedEventArgs e)
-    {
-        if (_workspaces.Count == 0) return;
-        var cur = _workspaces[_currentWs];
-        var dlg = new WorkspaceDialog(ProfileService.ListAll(), cur) { Owner = this };
-        if (dlg.ShowDialog() == true && dlg.Result != null)
-        {
-            _workspaces[_currentWs] = dlg.Result;
-            WorkspaceService.Save(_workspaces);
-            ApplyWorkspace(dlg.Result, loadProfile: true, relaunch: _isLoaded);
-            Status("已更新工作区：" + dlg.Result.Name);
-        }
-    }
-
-    private void SwitchWorkspace_Click(object sender, RoutedEventArgs e)
+    private void OpenExisting_Click(object sender, RoutedEventArgs e)
     {
         if (sender is MenuItem mi && mi.Tag is Workspace ws)
+            OpenWorkspaceInNewTab(ws);
+    }
+
+    private void EditCurrent_Click(object sender, RoutedEventArgs e)
+    {
+        if (Active is not { } a) return;
+        var dlg = new WorkspaceDialog(ProfileService.ListAll(), a.Ws) { Owner = this };
+        if (dlg.ShowDialog() == true && dlg.Result != null)
         {
-            var idx = _workspaces.IndexOf(ws);
-            if (idx >= 0 && idx != _currentWs)
-            {
-                _currentWs = idx;
-                ApplyWorkspace(ws, loadProfile: true, relaunch: _isLoaded);
-                Status("切换到：" + ws.Name);
-            }
+            // 同步回 workspaces 列表里同名的项
+            var idx = _workspaces.FindIndex(w => w == a.Ws);
+            a.Ws = dlg.Result;
+            if (idx >= 0) { _workspaces[idx] = dlg.Result; WorkspaceService.Save(_workspaces); }
+            // 重新应用到这个标签（换 profile/文件夹/重启）
+            var profile = ProfileService.Load(a.Ws.ProfileId) ?? a.Profile;
+            a.Profile = profile;
+            a.Exec = new ActionExecutor(a.Term, profile);
+            a.Term.WorkingDirectory = a.Ws.Folder;
+            a.Term.StartupCommandLine = BuildLaunchCommand(profile, a.Ws.AutoResume);
+            a.Term.RestartTerm();
+            a.TabButton.Content = a.Ws.Name;
+            SwitchToTab(_active);
         }
     }
 
     // ===== 动作执行（菜单项 / 快捷键按钮共用）=====
     private void OnActionClick(object sender, RoutedEventArgs e)
     {
-        if (sender is not FrameworkElement fe || fe.Tag is not CliAction action || _executor == null) return;
+        if (sender is not FrameworkElement fe || fe.Tag is not CliAction action) return;
+        if (Active is not { } a || a.Exec == null) return;
 
         var values = new Dictionary<string, string>();
         if (action.Params is { Count: > 0 })
@@ -222,25 +324,26 @@ public partial class MainWindow : Window
             foreach (var kv in dlg.Values) values[kv.Key] = kv.Value;
         }
 
-        try { _executor.Execute(action, values); Status("已执行：" + action.Label); }
+        try { a.Exec.Execute(action, values); Status("已执行：" + action.Label); }
         catch (Exception ex) { Status("执行失败：" + ex.Message); }
-        FocusTerm();
+        a.Term.Focus(); Keyboard.Focus(a.Term);
     }
 
-    // ===== 键盘拦截：复制 / 粘贴 / 智能 Ctrl+C =====
+    // ===== 键盘拦截：复制 / 粘贴 / 智能 Ctrl+C（作用于活跃标签）=====
     private void OnThreadFilterMessage(ref MSG msg, ref bool handled)
     {
+        var a = Active; if (a == null) return;
         if (msg.message != WM_KEYDOWN) return;
         var key = KeyInterop.KeyFromVirtualKey((int)msg.wParam.ToInt64());
         var mods = Keyboard.Modifiers;
         bool ctrl = (mods & ModifierKeys.Control) != 0;
         bool shift = (mods & ModifierKeys.Shift) != 0;
 
-        if (ctrl && shift && key == Key.C) { DoCopySelection(); handled = true; return; }
-        if (ctrl && key == Key.V) { DoPaste(); handled = true; return; }
+        if (ctrl && shift && key == Key.C) { DoCopySelection(a.Term); handled = true; return; }
+        if (ctrl && key == Key.V) { DoPaste(a.Term); handled = true; return; }
         if (ctrl && !shift && key == Key.C)
         {
-            var sel = basicTerm.Terminal?.GetSelectedText();
+            var sel = a.Term.Terminal?.GetSelectedText();
             if (!string.IsNullOrEmpty(sel))
             {
                 Clipboard.SetText(sel);
@@ -251,45 +354,44 @@ public partial class MainWindow : Window
         }
     }
 
-    // ===== 复制 / 粘贴 =====
-    private void DoCopySelection()
+    // ===== 复制 / 粘贴（针对给定终端）=====
+    private void DoCopySelection(EasyTerminalControl t)
     {
         try
         {
-            var sel = basicTerm.Terminal?.GetSelectedText();
+            var sel = t.Terminal?.GetSelectedText();
             if (!string.IsNullOrEmpty(sel)) { Clipboard.SetText(sel); Status("已复制选中"); }
             else Status("没有选中——先用鼠标拖选");
         }
         catch (Exception ex) { Status("复制失败：" + ex.Message); }
     }
 
-    private void DoPaste()
+    private void DoPaste(EasyTerminalControl t)
     {
         try
         {
             var text = Clipboard.GetText();
             if (string.IsNullOrEmpty(text)) { Status("剪贴板为空"); return; }
-            if (!IsTermReady()) { Status("终端未就绪"); return; }
-            basicTerm.ConPTYTerm.WriteToTerm(text);
+            if (!IsTermReady(t)) { Status("终端未就绪"); return; }
+            t.ConPTYTerm.WriteToTerm(text);
             Status("已粘贴");
         }
         catch (Exception ex) { Status("粘贴失败：" + ex.Message); }
     }
 
-    private void CopySelection_Click(object sender, RoutedEventArgs e) { DoCopySelection(); FocusTerm(); }
+    private void CopySelection_Click(object sender, RoutedEventArgs e) { if (Active is { } a) DoCopySelection(a.Term); }
     private void CopyTerm_Click(object sender, RoutedEventArgs e)
     {
+        if (Active is not { } a) return;
         try
         {
-            var text = basicTerm.ConPTYTerm?.GetConsoleText();
+            var text = a.Term.ConPTYTerm?.GetConsoleText();
             if (!string.IsNullOrEmpty(text)) { Clipboard.SetText(text); Status("已复制全部终端文本"); }
             else Status("终端没有可复制的文本");
         }
         catch (Exception ex) { Status("复制失败：" + ex.Message); }
-        FocusTerm();
     }
-    private void Paste_Click(object sender, RoutedEventArgs e) { DoPaste(); FocusTerm(); }
+    private void Paste_Click(object sender, RoutedEventArgs e) { if (Active is { } a) DoPaste(a.Term); }
 
-    private void FocusTerm() { basicTerm.Focus(); Keyboard.Focus(basicTerm); }
     private void Status(string msg) => statusText.Text = msg;
 }

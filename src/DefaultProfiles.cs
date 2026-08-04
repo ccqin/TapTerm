@@ -7,7 +7,7 @@ public static class DefaultProfiles
 {
   "id": "pi",
   "displayName": "PI.dev",
-  "invoke": "cmd /c pi --provider QwenToken --model qwen3.8-max-preview",
+  "invoke": "pi --provider QwenToken --model qwen3.8-max-preview",
   "resumeArg": "-c",
 
   "skillDirs": [

@@ -2,44 +2,46 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:term="clr-namespace:EasyWindowsTerminalControl;assembly=EasyWindowsTerminalControl"
-        Title="TapTerm" Height="680" Width="1080"
+        Title="TapTerm" Height="700" Width="1120"
         Background="#1e1e1e" WindowStartupLocation="CenterScreen">
     <!-- 控件主题统一定义在 App.xaml -->
-
     <Grid>
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>   <!-- 菜单栏 -->
+            <RowDefinition Height="Auto"/>   <!-- 标签栏 -->
             <RowDefinition Height="Auto"/>   <!-- 快捷键行 -->
-            <RowDefinition Height="*"/>      <!-- 终端 -->
+            <RowDefinition Height="*"/>      <!-- 终端宿主（所有标签的终端叠在这里）-->
             <RowDefinition Height="Auto"/>   <!-- 状态栏 -->
         </Grid.RowDefinitions>
 
-        <!-- 顶部菜单栏：类别下拉（动态）+ 工具（固定） -->
         <Menu Grid.Row="0" x:Name="MainMenu"/>
 
-        <!-- 快捷键行：profile 中 Pin=true 的动作横排 -->
-        <Border Grid.Row="1" Background="#252526" Padding="8,5">
+        <!-- 标签栏 -->
+        <Border Grid.Row="1" Background="#2d2d30" Padding="6,3">
+            <StackPanel Orientation="Horizontal">
+                <StackPanel x:Name="TabStrip" Orientation="Horizontal"/>
+                <Button Content="＋ 新标签" Click="NewTab_Click" Margin="6,0,0,0" Padding="8,2"/>
+            </StackPanel>
+        </Border>
+
+        <!-- 快捷键行：当前标签 profile 的 Pin 动作 -->
+        <Border Grid.Row="2" Background="#252526" Padding="8,4">
             <StackPanel x:Name="ToolBar" Orientation="Horizontal"/>
         </Border>
 
-        <!-- 嵌入终端 -->
-        <term:EasyTerminalControl x:Name="basicTerm" Grid.Row="2"
-                                  WorkingDirectory="D:\15.ai\TapTerm"
-                                  LogConPTYOutput="True"
-                                  Win32InputMode="True"
-                                  InputCapture="TabKey,DirectionKeys"
-                                  FontFamilyWhenSettingTheme="Cascadia Code"/>
+        <!-- 终端宿主：每个标签一个 EasyTerminalControl，按活跃标签显隐 -->
+        <Grid Grid.Row="3" x:Name="TerminalHost"/>
 
         <!-- 底部状态栏 -->
-        <Border Grid.Row="3" Background="#007acc" Padding="10,3">
+        <Border Grid.Row="4" Background="#007acc" Padding="10,3">
             <Grid>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*"/>
                     <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
-                <TextBlock Grid.Column="0" x:Name="statusText" Text="终端启动中…"
+                <TextBlock Grid.Column="0" x:Name="statusText" Text="启动中…"
                            Foreground="#ffffff" FontSize="11" VerticalAlignment="Center"/>
-                <TextBlock Grid.Column="1" x:Name="profileName" Text="PI.dev"
+                <TextBlock Grid.Column="1" x:Name="profileName" Text=""
                            Foreground="#cfe8ff" FontSize="11" VerticalAlignment="Center"/>
             </Grid>
         </Border>
