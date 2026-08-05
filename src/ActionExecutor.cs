@@ -73,9 +73,19 @@ public class ActionExecutor
         }
     }
 
+    // npm/pipx 全局 CLI（.cmd）必须经 cmd /c 启动，否则 CreateProcess 解析不了 PATHEXT
+    public static string WrapInvoke(string invoke)
+    {
+        if (string.IsNullOrEmpty(invoke)) return "cmd.exe";
+        if (!invoke.StartsWith("cmd ", StringComparison.OrdinalIgnoreCase)
+            && !invoke.StartsWith("cmd.exe", StringComparison.OrdinalIgnoreCase))
+            invoke = "cmd /c " + invoke;
+        return invoke;
+    }
+
     private string BuildRelaunchCommand(CliAction action, Dictionary<string, string> values)
     {
-        var invoke = _profile.Invoke ?? "";
+        var invoke = WrapInvoke(_profile.Invoke ?? "");
         var parts = new List<string>();
         if (!string.IsNullOrEmpty(invoke)) parts.Add(invoke);
         if (action.Args != null)

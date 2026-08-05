@@ -65,13 +65,7 @@ public partial class MainWindow : Window
     // ===== 启动命令：智能 cmd /c 包装（profile 写 pi … 即可）=====
     private static string BuildLaunchCommand(CliProfile profile, bool autoResume)
     {
-        var invoke = string.IsNullOrEmpty(profile.Invoke) ? "cmd.exe" : profile.Invoke.Trim();
-        // 已是 cmd 开头就不重复包；否则包一层 cmd /c（解决 .cmd/.bat 的 PATHEXT 问题）
-        if (!invoke.StartsWith("cmd ", StringComparison.OrdinalIgnoreCase)
-            && !invoke.StartsWith("cmd.exe", StringComparison.OrdinalIgnoreCase))
-        {
-            invoke = "cmd /c " + invoke;
-        }
+        var invoke = ActionExecutor.WrapInvoke(profile.Invoke?.Trim() ?? "");
         if (autoResume && !string.IsNullOrEmpty(profile.ResumeArg))
             invoke += " " + profile.ResumeArg;
         return invoke;
@@ -270,7 +264,9 @@ public partial class MainWindow : Window
     }
 
     // ===== 工作区操作 =====
-    private void NewTab_Click(object sender, RoutedEventArgs e)
+    private void NewTab_Click(object sender, RoutedEventArgs e) => OpenNewWorkspaceTab();
+
+    private void OpenNewWorkspaceTab()
     {
         var dlg = new WorkspaceDialog(ProfileService.ListAll()) { Owner = this };
         if (dlg.ShowDialog() == true && dlg.Result != null)
@@ -313,9 +309,13 @@ public partial class MainWindow : Window
     // ===== 动作执行（菜单项 / 快捷键按钮共用）=====
     private void OnActionClick(object sender, RoutedEventArgs e)
     {
-        if (sender is not FrameworkElement fe || fe.Tag is not CliAction action) return;
-        if (Active is not { } a || a.Exec == null) return;
+        if (sender is FrameworkElement fe && fe.Tag is CliAction action)
+            ExecuteAction(action);
+    }
 
+    private void ExecuteAction(CliAction action)
+    {
+        if (Active is not { } a || a.Exec == null) return;
         var values = new Dictionary<string, string>();
         if (action.Params is { Count: > 0 })
         {
@@ -323,15 +323,43 @@ public partial class MainWindow : Window
             if (dlg.ShowDialog() != true) return;
             foreach (var kv in dlg.Values) values[kv.Key] = kv.Value;
         }
-
-        try { a.Exec.Execute(action, values); Status("已执行：" + action.Label); }
+        try
+        {
+            a.Exec.Execute(action, values);
+            if (action.Type == ActionType.Relaunch)
+            {
+                // 重启后新 PTY 异步启动，重新等就绪
+                a.ReadyTimer.Stop();
+                a.ReadyTimer.Start();
+                Status("切换中…（等待就绪）");
+            }
+            else Status("已执行：" + action.Label);
+        }
         catch (Exception ex) { Status("执行失败：" + ex.Message); }
         a.Term.Focus(); Keyboard.Focus(a.Term);
+    }
+
+    // Ctrl+K 命令面板
+    private void OpenPalette()
+    {
+        var a = Active; if (a == null) return;
+        var items = new List<CommandPalette.Item>();
+        foreach (var action in a.Profile.Actions)
+            items.Add(new CommandPalette.Item { Label = $"{action.Category ?? "动作"} · {action.Label}", Run = () => ExecuteAction(action) });
+        items.Add(new CommandPalette.Item { Label = "工具 · 复制选中",       Run = () => { if (Active is { } t) DoCopySelection(t.Term); } });
+        items.Add(new CommandPalette.Item { Label = "工具 · 粘贴",           Run = () => { if (Active is { } t) DoPaste(t.Term); } });
+        items.Add(new CommandPalette.Item { Label = "工作区 · 新建标签",     Run = OpenNewWorkspaceTab });
+        items.Add(new CommandPalette.Item { Label = "工作区 · 关闭当前标签", Run = () => { if (Active is { } t) CloseTab(t); } });
+
+        var palette = new CommandPalette(items) { Owner = this };
+        if (palette.ShowDialog() == true && palette.Selected is { } chosen)
+            chosen.Run?.Invoke();
     }
 
     // ===== 键盘拦截：复制 / 粘贴 / 智能 Ctrl+C（作用于活跃标签）=====
     private void OnThreadFilterMessage(ref MSG msg, ref bool handled)
     {
+        if (!IsActive) return;            // 对话框/面板打开时不拦截，输入框正常用 Ctrl+C/V
         var a = Active; if (a == null) return;
         if (msg.message != WM_KEYDOWN) return;
         var key = KeyInterop.KeyFromVirtualKey((int)msg.wParam.ToInt64());
@@ -339,6 +367,7 @@ public partial class MainWindow : Window
         bool ctrl = (mods & ModifierKeys.Control) != 0;
         bool shift = (mods & ModifierKeys.Shift) != 0;
 
+        if (ctrl && key == Key.K) { OpenPalette(); handled = true; return; }
         if (ctrl && shift && key == Key.C) { DoCopySelection(a.Term); handled = true; return; }
         if (ctrl && key == Key.V) { DoPaste(a.Term); handled = true; return; }
         if (ctrl && !shift && key == Key.C)

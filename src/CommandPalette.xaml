@@ -1,0 +1,24 @@
+<Window x:Class="TapTerm.CommandPalette"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="命令面板" Width="580" SizeToContent="Height" MaxHeight="480"
+        WindowStartupLocation="CenterOwner" Background="#1e1e1e"
+        ResizeMode="NoResize" ShowInTaskbar="False">
+    <Grid Margin="10">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <TextBox Grid.Row="0" x:Name="SearchBox" FontSize="15" Padding="8,6"
+                 TextChanged="SearchBox_TextChanged" PreviewKeyDown="SearchBox_KeyDown"
+                 ToolTip="输入过滤，↑↓ 选择，回车执行，Esc 取消"/>
+        <ListBox Grid.Row="1" x:Name="Results" Margin="0,8,0,0" MaxHeight="400"
+                 MouseDoubleClick="Results_MouseDoubleClick">
+            <ListBox.ItemTemplate>
+                <DataTemplate>
+                    <TextBlock Text="{Binding Label}" Padding="3"/>
+                </DataTemplate>
+            </ListBox.ItemTemplate>
+        </ListBox>
+    </Grid>
+</Window>

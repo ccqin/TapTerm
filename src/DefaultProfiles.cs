@@ -7,7 +7,7 @@ public static class DefaultProfiles
 {
   "id": "pi",
   "displayName": "PI.dev",
-  "invoke": "pi --provider QwenToken --model qwen3.8-max-preview",
+  "invoke": "pi --model QwenToken/qwen3.8-max-preview",
   "resumeArg": "-c",
 
   "skillDirs": [
@@ -24,8 +24,8 @@ public static class DefaultProfiles
     { "label": "切换模型",        "category": "模型", "type": "Relaunch", "args": ["--model", "${model}"], "pin": true,
       "params": [
         { "name": "model", "label": "模型", "type": "Choice",
-          "choices": ["qwen3.8-max-preview", "deepseek-v4-pro", "deepseek-v4-flash", "qwen3.7-plus"],
-          "default": "qwen3.8-max-preview" }
+          "choices": ["QwenToken/qwen3.8-max-preview", "QwenCode/qwen3.7-plus", "deepseek/deepseek-v4-pro", "deepseek/deepseek-v4-flash"],
+          "default": "QwenToken/qwen3.8-max-preview" }
       ]
     },
     { "label": "会话内切模型 (Ctrl+P)", "category": "模型", "type": "Keyseq", "keys": ["Ctrl+P"], "pin": true },
