@@ -19,6 +19,8 @@ public static class DefaultProfiles
   "actions": [
     { "label": "新建会话",        "category": "会话", "type": "Relaunch", "args": [], "pin": true },
     { "label": "恢复上次会话",     "category": "会话", "type": "Relaunch", "args": ["-c"] },
+    { "label": "选指定会话恢复",   "category": "会话", "type": "Relaunch", "args": ["--session", "${session}"], "pin": true,
+      "params": [ { "name": "session", "label": "选择会话", "type": "Choice", "source": "session" } ] },
     { "label": "中断 (Ctrl+C)",   "category": "会话", "type": "Keyseq",  "keys": ["Ctrl+C"], "pin": true },
 
     { "label": "切换模型",        "category": "模型", "type": "Relaunch", "args": ["--model", "${model}"], "pin": true,

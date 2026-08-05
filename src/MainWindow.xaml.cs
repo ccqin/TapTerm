@@ -319,7 +319,7 @@ public partial class MainWindow : Window
         var values = new Dictionary<string, string>();
         if (action.Params is { Count: > 0 })
         {
-            var dlg = new ParamPromptDialog(action.Label, action.Params) { Owner = this };
+            var dlg = new ParamPromptDialog(action.Label, action.Params, a.Ws.Folder) { Owner = this };
             if (dlg.ShowDialog() != true) return;
             foreach (var kv in dlg.Values) values[kv.Key] = kv.Value;
         }

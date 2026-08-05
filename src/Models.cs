@@ -14,8 +14,16 @@ public class ActionParam
     public string Name { get; set; } = "";        // ${name} 占位符的名
     public string Label { get; set; } = "";        // UI 标签
     public ParamType Type { get; set; } = ParamType.Text;
-    public List<string>? Choices { get; set; }     // Choice 时的可选项
+    public List<string>? Choices { get; set; }     // Choice 时的静态可选项
+    public string? Source { get; set; }            // "session" = 运行时从会话仓库动态填充（忽略 Choices）
     public string? Default { get; set; }
+}
+
+/// <summary>下拉选项：显示标签 + 实际值（会话恢复等场景 标签≠值）</summary>
+public class ChoiceItem
+{
+    public string Label { get; set; } = "";
+    public string Value { get; set; } = "";
 }
 
 /// <summary>一个动作（菜单项 / 快捷键按钮）</summary>

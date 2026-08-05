@@ -20,3 +20,9 @@ Thumbs.db
 desktop.ini
 .DS_Store
 nul
+
+# MSIX 打包产物（脚本/清单/logo 入库，产物不入库）
+msix/_staging/
+msix/*.msix
+msix/*.msixbundle
+msix/*.pfx
